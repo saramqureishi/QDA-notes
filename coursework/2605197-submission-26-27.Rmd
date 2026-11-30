@@ -1,0 +1,273 @@
+---
+title: "CS5801 Coursework Submission"
+author: "2605197"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+version: 1.1
+---
+
+```{r}
+# Libraries used throughout (tidyverse gives ggplot2 for plots and dplyr for filter and %>%)
+library(tidyverse)
+```
+
+
+# 1. Organise and clean the data
+
+## 1.1 Subset the data into the specific dataset allocated
+
+```{r}
+# Student ID and the starting row it gives
+SID <- 2605197
+SIDoffset <- (SID %% 50) + 1    # SID mod 50 + 1 = 48
+
+load("health_club.Rda")         # loads the full 12,000-row data frame called df
+# Every 50th row starting from row 48 gives my 240 rows
+mydf <- df[seq(from=SIDoffset,to=nrow(df),by=50),]
+```
+
+
+## 1.2 Data quality plan
+
+I compared each of the 11 columns with the metadata. For the categorical columns (`membership_type`, `joined_via`, `membership_status`, `cancelled`), I tabulated the values and looked for any outside the permitted list. For the numeric columns (`age`, `distance`, `visits`, `sessions`, `rating`, `monthly_spend`), I used summary statistics to compare the minimum and maximum with the permitted ranges. For `join_date`, I compared the earliest and latest dates with 2016-01-01 and 2026-09-30. I checked for missing values and duplicate rows. I also cross-tabulated `membership_status` against `cancelled` to check they were consistent. Rows that broke a rule were listed individually, so I could judge whether each was a typing error or a plausible extreme.
+
+
+## 1.3 Data quality findings
+
+### (a) Issue 1
+
+Misspelt `membership_type`. Four rows contain values not in the metadata list: `Studnt`, `basic`, `Standrd` and `Premum` (one row each).
+
+```{r}
+# rows whose membership_type is not one of the four valid values
+mydf[!(mydf$membership_type %in% c("Basic", "Standard", "Premium", "Student")), ]
+```
+
+
+### (b) Issue 2
+
+`rating` outside 1 to 10. Four members have ratings of 0, 11, 15 and 20.
+
+```{r}
+# rows whose rating is outside the valid range 1 to 10
+mydf[mydf$rating < 1 | mydf$rating > 10, ]
+```
+
+
+### (c) Issue 3
+
+Impossible `join_date`. Four members have join dates in 2031, 2038, 2045 and 2062. These are after the extract date, and the metadata allows dates up to 2026-09-30.
+
+```{r}
+# rows whose join_date is outside 2016-01-01 to 2026-09-30
+mydf[mydf$join_date < as.Date("2016-01-01") | mydf$join_date > as.Date("2026-09-30"), ]
+
+# no missing values and no duplicate rows
+anyNA(mydf)
+sum(duplicated(mydf))
+```
+
+There were no missing values or duplicate rows, and all other numeric columns were within their permitted ranges. The 12 affected rows are all different, which is 5% of the subset.
+
+
+## 1.4 Data cleaning
+
+### (a) Addressing Issue 1
+
+I set the four invalid values to `NA`. I considered recoding them (for example `Studnt` to `Student`), but three of the four spends do not match the category they appear to be: the `Studnt` member pays £81.06 (Student mean £28.12), the `basic` member £97.76 (Basic mean £34.82) and the `Premum` member £27.52 (Premium mean £87.71). The intended category is therefore uncertain.
+
+```{r}
+# keep the original mydf untouched; work on a cleaned copy
+mydf_clean <- mydf
+
+# invalid membership_type values become NA
+valid_types <- c("Basic", "Standard", "Premium", "Student")
+mydf_clean$membership_type[!(mydf_clean$membership_type %in% valid_types)] <- NA
+```
+
+
+### (b) Addressing Issue 2
+
+I set ratings outside 1 to 10 to `NA`. Capping them at 10 would invent a rating, and deleting the rows would discard valid data in the other columns.
+
+```{r}
+# ratings outside 1 to 10 become NA
+mydf_clean$rating[mydf_clean$rating < 1 | mydf_clean$rating > 10] <- NA
+```
+
+
+### (c) Addressing Issue 3
+
+I set the impossible dates to `NA`, because the true date is unknown. Replacing them with the median date would invent a tenure. In all three cases I kept the rows, so the models can still use their other variables.
+
+```{r}
+# join dates outside 2016-01-01 to 2026-09-30 become NA
+bad_dates <- mydf_clean$join_date < as.Date("2016-01-01") |
+  mydf_clean$join_date > as.Date("2026-09-30")
+mydf_clean$join_date[bad_dates] <- NA
+
+# check: each of the three cleaned columns should now show 4 missing values
+colSums(is.na(mydf_clean))
+```
+
+
+# 2. Exploratory Data Analysis (EDA)
+
+**(a) Approach.** For each outcome I compared it with every other variable using summaries, plots and correlations. `membership_status` was left out of the `cancelled` analysis because every suspended member is a cancelled member.
+
+### Element 1
+
+Median spend rises from about £28 (Student) and £36 (Basic) to £50 (Standard) and £88 (Premium), with little overlap between Premium and the other types. Membership type is therefore a likely main driver of `monthly_spend`.
+
+```{r}
+# spend by membership type (the 4 NA rows are left out of the plot)
+mydf_clean %>%
+  filter(!is.na(membership_type)) %>%
+  ggplot(aes(x = membership_type, y = monthly_spend)) +
+  geom_boxplot() +
+  labs(x = "Membership type", y = "Monthly spend (£)")
+```
+
+### Element 2
+
+`sessions` has the strongest numeric relationship with spend (r = 0.59), at roughly £5 per extra session. It is also correlated with `visits` (r of about 0.6), so using both in one model may cause collinearity.
+
+```{r}
+# spend against sessions, with a straight-line fit
+ggplot(mydf_clean, aes(x = sessions, y = monthly_spend)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  labs(x = "Sessions booked last month", y = "Monthly spend (£)")
+cor(mydf_clean$sessions, mydf_clean$monthly_spend)
+```
+
+### Element 3
+
+50 of 240 members (21%) cancelled. The cancellation rate is 35% for Basic, against 16% for Student, 14% for Standard and 5% for Premium, so Basic members are most at risk.
+
+```{r}
+# share of members who cancelled, within each membership type
+mydf_clean %>%
+  filter(!is.na(membership_type)) %>%
+  ggplot(aes(x = membership_type, fill = cancelled)) +
+  geom_bar(position = "fill") +
+  labs(x = "Membership type", y = "Proportion of members")
+```
+
+
+# 3. Modelling `monthly_spend`
+
+## 3.1 Explain your analysis
+
+### (a) Candidate and derived variables
+
+I considered every column except `cancelled`, which is the other outcome. My EDA showed `membership_type` and `sessions` as the strongest drivers (r = 0.59 for `sessions`). I kept `membership_status` because `active_deal` members are on a discounted tariff. I derived `tenure_years` from `join_date` at the extract date, so the model could use it as a number.
+
+### (b) Model simplification / selection
+
+I fitted a small model (`membership_type` and `sessions`, adjusted R² 0.78) and a full model (all candidates, adjusted R² 0.88). I then used `step()`, which removes variables one at a time to lower AIC. It removed `visits`, `distance` and `age`. I compared adjusted R² and residual standard error.
+
+### (c) Weaknesses
+
+Twelve rows (5%) were dropped because of the `NA`s from cleaning. `rating` is borderline (p = 0.053), but AIC kept it. The diagnostics showed no pattern. Row 8548 (£0 spend) has the largest residual, and I kept it because £0 could be a genuine free deal.
+
+
+## 3.2 Modelling `monthly_spend`
+
+### (a) Initial Model
+
+```{r}
+# derived variable: years as a member at the extract date
+mydf_clean$tenure_years <- as.numeric(as.Date("2026-09-30") - mydf_clean$join_date) / 365.25
+
+# starting model: membership type and sessions only
+model_start <- lm(monthly_spend ~ membership_type + sessions, data = mydf_clean)
+summary(model_start)
+```
+
+
+### (b) Proposed model
+
+I propose the `step()` model: adjusted R² 0.88 and residual standard error £8.23, against 0.78 and £11.30 for the starting model.
+
+```{r}
+# model chosen by step() in the supporting file
+model_final <- lm(monthly_spend ~ membership_type + joined_via + sessions + rating +
+                  membership_status + tenure_years, data = mydf_clean)
+summary(model_final)
+```
+
+### (c) Proposed model diagnostics
+
+```{r}
+# four standard diagnostic plots
+par(mfrow = c(2, 2))
+plot(model_final)
+par(mfrow = c(1, 1))
+```
+
+### (d) Proposed model interpretation
+
+Holding other variables fixed, Premium members pay £41.61 more than Basic. Each extra session adds £2.57. `active_deal` members pay £14.40 less than `active` members, and Corporate members pay about £9 to £10 less than other channels. Each year of tenure adds £1.80.
+
+```{r}
+# 95% confidence interval for each effect
+round(confint(model_final), 2)
+```
+
+
+# 4. Model the likelihood of a member cancelling their membership
+
+### (a) Initial Model
+
+I considered every column except `membership_status`, because suspended members are exactly those who cancelled, so it would give the outcome away. I included `tenure_years` and `monthly_spend`. I coded `cancelled` as a factor with "No" as the baseline, so the model estimates the probability of "Yes". The starting model used `membership_type` and `visits`, which the EDA showed to differ between groups (35% of Basic members cancelled, against 5% of Premium).
+
+```{r}
+# code the outcome: "No" is the baseline, so the model predicts the chance of "Yes"
+mydf_clean$cancelled <- factor(mydf_clean$cancelled, levels = c("No", "Yes"))
+
+# starting model
+model4_start <- glm(cancelled ~ membership_type + visits, family = binomial, data = mydf_clean)
+summary(model4_start)
+```
+
+
+### (b) Model selection and comparison
+
+I fitted a full model with nine candidates, then used backward `step()` to lower AIC. It removed `sessions` and `monthly_spend`, and AIC fell from 201.08 to 197.83 on the same 228 rows. The starting model used 236 rows, so I did not compare its AIC. `monthly_spend` was probably redundant because price depends mainly on `membership_type`.
+
+
+### (c) Proposed model and justification
+
+I propose the `step()` model (`age`, `membership_type`, `joined_via`, `distance`, `visits`, `rating`, `tenure_years`), because it has the lowest AIC. `age` and `distance` are not clearly significant and are kept only because they lower AIC.
+
+```{r}
+# model chosen by step() in the supporting file
+model4_final <- glm(cancelled ~ age + membership_type + joined_via + distance +
+                    visits + rating + tenure_years, family = binomial, data = mydf_clean)
+summary(model4_final)
+```
+
+
+### (d) Interpreting the model
+
+The odds of cancelling are 91% lower for Premium than for Basic members (OR 0.09, 95% CI 0.01 to 0.37). Each extra weekly visit lowers the odds by 25%, and each rating point by 26%. Members who joined online have 4.7 times the odds of Corporate members (CI 1.20 to 25.87). The model classifies 86% of members correctly but identifies only 20 of 48 cancellers. With only 50 cancellations, the estimates are imprecise and may be overfitted.
+
+```{r}
+# odds ratios with 95% confidence intervals
+round(exp(cbind(OR = coef(model4_final), confint(model4_final))), 2)
+
+# predicted against actual (predict "Yes" when probability is above 0.5)
+predicted <- ifelse(predict(model4_final, type = "response") > 0.5, "Yes", "No")
+table(Predicted = predicted, Actual = model.frame(model4_final)$cancelled)
+```
+
+
+# References
+
+R Core Team (2025) *R: A language and environment for statistical computing*. Vienna: R Foundation for Statistical Computing.
+
+Wickham, H. et al. (2019) 'Welcome to the tidyverse', *Journal of Open Source Software*, 4(43), 1686.
+
+**AI use.** I used an AI assistant (Kiro) to explain R code and statistical output, and to suggest draft wording. I ran and checked all code, and rewrote the text in my own words.

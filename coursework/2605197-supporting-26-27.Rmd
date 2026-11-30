@@ -1,0 +1,169 @@
+---
+title: "CS5801 Coursework Supporting Analysis"
+author: "2605197"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+version: 1.1
+---
+
+```{r}
+# Libraries used throughout (tidyverse gives ggplot2 for plots and dplyr for filter and %>%)
+library(tidyverse)
+```
+
+
+# 1. Organise and clean the data
+
+## 1.1 Subset the data into the specific dataset allocated
+
+```{r}
+# Student ID and the starting row it gives
+SID <- 2605197
+SIDoffset <- (SID %% 50) + 1    # SID mod 50 + 1 = 48
+
+load("health_club.Rda")         # loads the full 12,000-row data frame called df
+# Every 50th row starting from row 48 gives my 240 rows
+mydf <- df[seq(from=SIDoffset,to=nrow(df),by=50),]
+```
+
+## 1.2 Data quality checks
+
+### First look at every column
+```{r}
+str(mydf)        # column types (is join_date a Date? are categories text?)
+summary(mydf)    # min and max of numeric columns, compared with the metadata ranges
+```
+
+### Categorical columns: are all values valid?
+```{r}
+table(mydf$membership_type)    # should only be Basic, Standard, Premium, Student
+table(mydf$joined_via)         # should only be Online, Walk-in, Referral, Corporate
+table(mydf$membership_status, mydf$cancelled)   # status against cancelled
+```
+
+## 1.3 Data quality findings
+
+```{r}
+# Issue 1: membership_type not in the valid list
+mydf[!(mydf$membership_type %in% c("Basic", "Standard", "Premium", "Student")), ]
+
+# Issue 2: rating outside 1 to 10
+mydf[mydf$rating < 1 | mydf$rating > 10, ]
+
+# Issue 3: join_date outside 2016-01-01 to 2026-09-30
+mydf[mydf$join_date < as.Date("2016-01-01") | mydf$join_date > as.Date("2026-09-30"), ]
+
+# Other checks
+anyNA(mydf)            # any missing values?
+sum(duplicated(mydf))  # any duplicate rows?
+sum(mydf$monthly_spend == 0)   # zero spend (one active_deal member; kept, could be a free deal)
+
+# Evidence for the Issue 1 cleaning decision: average spend per type (uncleaned data)
+tapply(mydf$monthly_spend, mydf$membership_type, mean)
+```
+
+## 1.4 Data cleaning
+
+```{r}
+# Keep the original mydf untouched; make a cleaned copy
+mydf_clean <- mydf
+
+# Issue 1: invalid membership_type values become NA
+valid_types <- c("Basic", "Standard", "Premium", "Student")
+mydf_clean$membership_type[!(mydf_clean$membership_type %in% valid_types)] <- NA
+
+# Issue 2: ratings outside 1 to 10 become NA
+mydf_clean$rating[mydf_clean$rating < 1 | mydf_clean$rating > 10] <- NA
+
+# Issue 3: join dates outside 2016-01-01 to 2026-09-30 become NA
+bad_dates <- mydf_clean$join_date < as.Date("2016-01-01") |
+  mydf_clean$join_date > as.Date("2026-09-30")
+mydf_clean$join_date[bad_dates] <- NA
+
+# Check: each of the three columns should now show 4 missing values
+colSums(is.na(mydf_clean))
+```
+
+
+# 2. Exploratory Data Analysis (EDA)
+
+```{r}
+# monthly_spend: overall shape, and by membership type
+ggplot(mydf_clean, aes(x = monthly_spend)) + geom_histogram(bins = 20)
+ggplot(mydf_clean, aes(x = membership_type, y = monthly_spend)) + geom_boxplot()
+
+# monthly_spend against a numeric variable
+ggplot(mydf_clean, aes(x = sessions, y = monthly_spend)) + geom_point() + geom_smooth(method = "lm")
+cor(mydf_clean[, c("age", "distance", "visits", "sessions", "rating", "monthly_spend")],
+    use = "complete.obs")
+
+# cancelled: how many, and how it relates to other variables
+table(mydf_clean$cancelled)
+ggplot(mydf_clean, aes(x = cancelled, y = visits)) + geom_boxplot()
+ggplot(mydf_clean, aes(x = cancelled, y = rating)) + geom_boxplot()
+round(prop.table(table(mydf_clean$membership_type, mydf_clean$cancelled), 1), 2)
+```
+
+
+# 3. Modelling `monthly_spend`
+
+```{r}
+# derived variable: years as a member, up to the extract date 2026-09-30
+mydf_clean$tenure_years <- as.numeric(as.Date("2026-09-30") - mydf_clean$join_date) / 365.25
+
+# 1. starting model: membership type and sessions only
+model_start <- lm(monthly_spend ~ membership_type + sessions, data = mydf_clean)
+summary(model_start)
+
+# 2. full model: all candidate columns
+model_full <- lm(monthly_spend ~ age + membership_type + joined_via + distance +
+                 visits + sessions + rating + membership_status + tenure_years,
+                 data = mydf_clean)
+summary(model_full)
+
+# 3. let step() remove columns that don't help (lower AIC is better)
+model_step <- step(model_full)
+summary(model_step)
+
+# 4. diagnostic plots for the simplified model
+par(mfrow = c(2, 2))
+plot(model_step)
+par(mfrow = c(1, 1))
+```
+
+
+# 4. Modelling `cancelled`
+
+```{r}
+# code the outcome: "No" is the baseline, so the model predicts the chance of "Yes"
+mydf_clean$cancelled <- factor(mydf_clean$cancelled, levels = c("No", "Yes"))
+
+# 1. starting model
+model4_start <- glm(cancelled ~ membership_type + visits, family = binomial, data = mydf_clean)
+summary(model4_start)
+
+# 2. full model (membership_status is left out because it gives the answer away)
+model4_full <- glm(cancelled ~ age + membership_type + joined_via + distance + visits +
+                   sessions + rating + monthly_spend + tenure_years,
+                   family = binomial, data = mydf_clean)
+summary(model4_full)
+
+# 3. let step() simplify it
+model4_step <- step(model4_full)
+summary(model4_step)
+
+# 4. odds ratios with 95% confidence intervals
+round(exp(cbind(OR = coef(model4_step), confint(model4_step))), 2)
+
+# 5. how well does it classify? (predict "Yes" when probability is above 0.5)
+predicted <- ifelse(predict(model4_step, type = "response") > 0.5, "Yes", "No")
+table(Predicted = predicted, Actual = model.frame(model4_step)$cancelled)
+```
+
+
+# References
+
+R Core Team (2025) *R: A language and environment for statistical computing*. Vienna: R Foundation for Statistical Computing.
+
+Wickham, H. et al. (2019) 'Welcome to the tidyverse', *Journal of Open Source Software*, 4(43), 1686.

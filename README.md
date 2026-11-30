@@ -9,3 +9,5 @@ Study notes are in [`notes/`](notes/).
 | [`notes/STUDY-GUIDE.md`](notes/STUDY-GUIDE.md) | Module map, assessment, what to learn first / ignore |
 | `notes/WEEK1-NOTES.md` … `WEEK4-NOTES.md` | Detailed notes per week |
 | [`HANDOVER.md`](HANDOVER.md) | Context and working style for any AI tutor continuing these sessions |
+| [`coursework/HANDOVER-COURSEWORK.md`](coursework/HANDOVER-COURSEWORK.md) | **CS5801 coursework:** status, findings, decisions, learning progress, next steps. Read this first for coursework help |
+| [`coursework/`](coursework/) | Coursework Rmd files (submission and supporting), plan, and instructor-meeting script |

@@ -1,5 +1,7 @@
 # 🤝 HANDOVER — QDA Study Tutor (read this fully before replying to Sara)
 
+> **Coursework (CS5801) is now in progress.** After this file, read [`coursework/HANDOVER-COURSEWORK.md`](coursework/HANDOVER-COURSEWORK.md) for the current status, her data findings, and what to do next. Deadline: 4 Jan 2027, 11:00.
+
 > **For the AI picking this up:** this file is the full context of Sara's earlier tutoring sessions.
 > It covers who she is, what the course is, how she wants to be taught, what's done and not done,
 > and how to continue. Follow it closely. The goal is for her not to notice the AI changed.
